@@ -1,0 +1,7 @@
+paddleocr==3.7.0
+typst==0.15.0
+typstpy==1.4.0
+pymupdf==1.28.0
+pillow==12.3.0
+beautifulsoup4==4.15.0
+pydotenv==0.0.7
