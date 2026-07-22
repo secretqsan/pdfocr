@@ -1,6 +1,6 @@
-cache
+.cache
 .vscode
 .env
-__pycache__
-ocr_result
+.ocr_result
 *.pdf
+__pycache__

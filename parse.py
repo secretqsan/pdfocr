@@ -17,7 +17,7 @@ from PIL import Image
 dotenv.load_dotenv()
 
 CACHE_DIR = ".cache"
-OCR_RESULT_DIR = "ocr_result"
+OCR_RESULT_DIR = ".ocr_result"
 TOKEN = os.getenv("TOKEN")
 FONT_SCALLING_FACTOR = 1.15
 OCR_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
@@ -321,31 +321,37 @@ def parse_page(page_index):
     )
 
 
-def render(input_file):
-    doc = fitz.open(input_file)
-    for index, page in enumerate(doc):
-        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
-        pix.save(os.path.join(CACHE_DIR, f"page_{index}.png"))
-    return doc.page_count
+def render(input_file, page_index):
+    page = input_file.load_page(page_index - 1)
+    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+    pix.save(os.path.join(CACHE_DIR, f"page_{page_index}.png"))
 
-def parse_range(range_str):
+def parse_range_str(range_str):
     if range_str is None:
         return None
-    start, end = range_str.split("-")
-    return list(range(int(start), int(end) + 1))
+    targets = []
+    for item in range_str.split(","):
+        if "-" in item:
+            start, end = item.split("-")
+            targets.extend(range(int(start), int(end) + 1))
+        else:
+            targets.append(int(item))
+    return targets
 
 def main(input_file_path, output_file_path, range_str):
-    pages_to_parse = parse_range(range_str)
+    pages_to_parse = parse_range_str(range_str)
     if not os.path.exists(CACHE_DIR):
         os.makedirs(CACHE_DIR)
     if not os.path.exists(OCR_RESULT_DIR):
         os.makedirs(OCR_RESULT_DIR)
-    page_count = render(input_file_path)
+    input_file = fitz.open(input_file_path)
+    page_count = input_file.page_count
     output_file = fitz.open()
-    for i in range(page_count):
-        if pages_to_parse is not None and i + 1 not in pages_to_parse:
+    for i in range(1, page_count + 1):
+        if pages_to_parse is not None and i not in pages_to_parse:
             continue
         print(f"Processing page {i}")
+        render(input_file, i)
         ocr(i)
         typst_content = f"""#import "@preview/cmarker:0.1.10"
 #import "@preview/mitex:0.2.7": *
