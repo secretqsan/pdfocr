@@ -4,7 +4,6 @@ import typst
 import argparse
 import os
 import fitz
-import json
 import requests
 import dotenv
 import sys
@@ -23,6 +22,7 @@ FONT_SCALLING_FACTOR = 1.15
 OCR_JOB_URL = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
 DEBUG = True
 USE_CACHE = True
+FILENAME = None
 
 FONT_SIZE_LIST = []
 
@@ -82,14 +82,14 @@ def ocr(page_index):
         "model": model,
         "optionalPayload": json.dumps(optional_payload)
     }
-    with open(os.path.join(CACHE_DIR, f"page_{page_index}.png"), "rb") as f:
+    with open(os.path.join(CACHE_DIR, f"{FILENAME}_page_{page_index}.png"), "rb") as f:
         files = {"file": f}
-        job_response = requests.post(OCR_JOB_URL, headers=headers, data=data, files=files)
+        job_response = requests.post(OCR_JOB_URL, headers=headers, data=data, files=files, timeout=10)
     jobId = job_response.json()["data"]["jobId"]
     jsonl_url = ""
     print(f"Waiting for OCR job(page {page_index}) to complete...")
     while True:
-        job_result_response = requests.get(f"{OCR_JOB_URL}/{jobId}", headers=headers)
+        job_result_response = requests.get(f"{OCR_JOB_URL}/{jobId}", headers=headers, timeout=10)
         state = job_result_response.json()["data"]["state"]
         if state == 'pending' or state == 'running':
             pass
@@ -102,11 +102,11 @@ def ocr(page_index):
             sys.exit(1)
         time.sleep(5)
     if jsonl_url:
-        jsonl_response = requests.get(jsonl_url)
+        jsonl_response = requests.get(jsonl_url, timeout=10)
         result = jsonl_response.json()
         json.dump(
             result["result"],
-            open(os.path.join(OCR_RESULT_DIR, f"page_{page_index}.json"), "w", encoding="utf-8"),
+            open(os.path.join(OCR_RESULT_DIR, f"{FILENAME}_page_{page_index}.json"), "w", encoding="utf-8"),
             indent=4,
         )
 
@@ -140,7 +140,7 @@ def overlap(x1, y1, x2, y2, x1a, y1a, x2a, y2a):
 
     return (area1, overlap_area, area2)
 
-def parse_content(element, type):
+def parse_content(element, content_type):
     page_w = element["x2"] - element["x1"]
     page_h = element["y2"] - element["y1"]
     rotate = bool(element.get("rotate"))
@@ -165,7 +165,7 @@ def parse_content(element, type):
     avg_line_height = avg_line_height / FONT_SCALLING_FACTOR
 
     content = ""
-    match type:
+    match content_type:
         case "text":
             font_size_found = False
             for font_size in FONT_SIZE_LIST:
@@ -224,8 +224,8 @@ def parse_content(element, type):
                 size=f"{avg_line_height}pt",
             )
         case "image":
-            img = Image.open(os.path.join(CACHE_DIR, f"page_{element['page_index']}.png"))
-            image_name = f"image_{element['page_index']}_{element['id']}.png"
+            img = Image.open(os.path.join(CACHE_DIR, f"{FILENAME}_page_{element['page_index']}.png"))
+            image_name = f"{FILENAME}_image_{element['page_index']}_{element['id']}.png"
             img.crop((element["x1"] - 1, element["y1"] - 1, element["x2"] + 1, element["y2"] + 1)).save(
                 os.path.join(CACHE_DIR, image_name)
             )
@@ -238,7 +238,7 @@ def parse_content(element, type):
 
 def parse_page(page_index):
     json_content = json.load(
-        open(os.path.join(OCR_RESULT_DIR, f"page_{page_index}.json"), 'r', encoding='utf-8')
+        open(os.path.join(OCR_RESULT_DIR, f"{FILENAME}_page_{page_index}.json"), 'r', encoding='utf-8')
     )
     layout_info = json_content["layoutParsingResults"][0]["prunedResult"]
     ocr_info = json_content["ocrResults"][0]
@@ -324,7 +324,7 @@ def parse_page(page_index):
 def render(input_file, page_index):
     page = input_file.load_page(page_index - 1)
     pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
-    pix.save(os.path.join(CACHE_DIR, f"page_{page_index}.png"))
+    pix.save(os.path.join(CACHE_DIR, f"{FILENAME}_page_{page_index}.png"))
 
 def parse_range_str(range_str):
     if range_str is None:
@@ -338,50 +338,41 @@ def parse_range_str(range_str):
             targets.append(int(item))
     return targets
 
-def main(input_file_path, output_file_path, range_str):
+def main(output_file_path, range_str):
     pages_to_parse = parse_range_str(range_str)
     if not os.path.exists(CACHE_DIR):
         os.makedirs(CACHE_DIR)
     if not os.path.exists(OCR_RESULT_DIR):
         os.makedirs(OCR_RESULT_DIR)
-    input_file = fitz.open(input_file_path)
+    input_file = fitz.open(f"{FILENAME}.pdf")
     page_count = input_file.page_count
     output_file = fitz.open()
+    template_file = open("template.typ", "r", encoding="utf-8")
+    template_content = template_file.read()
     for i in range(1, page_count + 1):
         if pages_to_parse is not None and i not in pages_to_parse:
             continue
         print(f"Processing page {i}")
         render(input_file, i)
         ocr(i)
-        typst_content = f"""#import "@preview/cmarker:0.1.10"
-#import "@preview/mitex:0.2.7": *
-#show table: t => {{
-  if t.columns.all(c => c == auto) {{
-    table(
-      columns: (1fr,) * t.columns.len(),
-      align: t.align,
-      stroke: t.stroke,
-      inset: t.inset,
-      ..t.children,
-    )
-  }} else {{
-    t
-  }}
-}}
-{parse_page(i)}"""
-        with open(os.path.join(CACHE_DIR, f"page_{i}.typ"), 'w', encoding='utf-8') as f:
+        typst_content = f"{template_content}\n{parse_page(i)}"
+        with open(os.path.join(CACHE_DIR, f"{FILENAME}_page_{i}.typ"), 'w', encoding='utf-8') as f:
             f.write(typst_content)
         typst.compile(
-            os.path.join(CACHE_DIR, f"page_{i}.typ"),
-            output=os.path.join(CACHE_DIR, f"page_{i}.pdf")
+            os.path.join(CACHE_DIR, f"{FILENAME}_page_{i}.typ"),
+            output=os.path.join(CACHE_DIR, f"{FILENAME}_page_{i}.pdf")
         )
-        output_file.insert_pdf(fitz.open(os.path.join(CACHE_DIR, f"page_{i}.pdf")))
+        output_file.insert_pdf(fitz.open(os.path.join(CACHE_DIR, f"{FILENAME}_page_{i}.pdf")))
     output_file.save(output_file_path)
     output_file.close()
     if not DEBUG:
         shutil.rmtree(CACHE_DIR)
 
+def print_info():
+    print(f"PDF rebuild tool by @secretqsan")
+
 if __name__ == "__main__":
+    print_info()
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", type=str, required=True)
     parser.add_argument("--output", type=str, required=True)
@@ -395,4 +386,5 @@ if __name__ == "__main__":
     USE_CACHE = args.use_cache
     FONT_SCALLING_FACTOR = args.font_scaling_factor
 
-    main(args.input, args.output, args.range)
+    FILENAME, _ = os.path.splitext(os.path.basename(args.input))
+    main(args.output, args.range)
